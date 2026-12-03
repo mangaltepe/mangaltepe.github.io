@@ -1,13 +1,13 @@
 const $=id=>document.getElementById(id);
-const worker=new Worker("./worker.js");
+const worker=new Worker("./worker.js?v=2");
 let seq=0, pending=new Map(), engine, concepts=[], selected=0, clip=null, frame=0, timer=null, busy=true, clipDNA=null;
 const models={Mock:"",OpenAI:"gpt-4.1",Anthropic:"claude-sonnet-4-6",Gemini:"gemini-2.5-flash",Groq:"llama-3.3-70b-versatile",Ollama:"qwen2.5:7b"};
 const info={Mock:"Ücretsiz: sabit karakter DNA'ları ve hareket presetleri.",OpenAI:"OpenAI Chat Completions. Model erişiminize göre değiştirin.",Anthropic:"Claude Messages API. Tarayıcı erişimine izin verilmelidir.",Gemini:"Google Gemini generateContent. Model kimliğini düzenleyebilirsiniz.",Groq:"Groq OpenAI-compatible API. JSON destekleyen model seçin.",Ollama:"127.0.0.1:11434 · Kendi bilgisayarınızda çalışan model; API anahtarı gerekmez."};
 worker.onmessage=({data})=>{if(data.progress){$("runtime").textContent=data.progress;return}const p=pending.get(data.id);if(!p)return;pending.delete(data.id);data.error?p.reject(Error(data.error)):p.resolve(data.result)};
-worker.onerror=()=>{for(const p of pending.values())p.reject(Error("Python worker başlatılamadı"));pending.clear();$("runtime").textContent="Motor hatası"};
-function call(op,args={}){return new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});worker.postMessage({id,payload:{op,...args}})})}
+worker.onerror=e=>{for(const p of pending.values())p.reject(Error("Web Worker: "+(e.message||"başlatılamadı")));pending.clear();$("runtime").textContent="Motor hatası"};
+function call(op,args={}){return new Promise((resolve,reject)=>{const id=++seq;const timeout=setTimeout(()=>{pending.delete(id);reject(Error(op==="init"?"Motor başlatma zaman aşımı. Ağ veya cihaz belleğini kontrol edin.":"Motor yanıt vermedi."))},op==="init"?180000:300000);pending.set(id,{resolve:v=>{clearTimeout(timeout);resolve(v)},reject:e=>{clearTimeout(timeout);reject(e)}});worker.postMessage({id,payload:{op,...args}})})}
 function status(text){$("status").textContent=text}
-function lock(value){busy=value;$("design").disabled=value||!engine;$("animate").disabled=value||!concepts.length;$("import").disabled=value;$("provider").disabled=value;$("model").disabled=value||$("provider").value==="Mock";$("key").disabled=value||["Mock","Ollama"].includes($("provider").value);$("clear").disabled=value}
+function lock(value){busy=value;$("design").disabled=value||!engine;$("animate").disabled=value||!concepts.length;$("import").disabled=value||!engine;$("provider").disabled=value;$("model").disabled=value||$("provider").value==="Mock";$("key").disabled=value||["Mock","Ollama"].includes($("provider").value);$("clear").disabled=value}
 function providerChanged(){const p=$("provider").value;$("model").value=models[p];$("key").value="";$("provider-note").textContent=info[p];lock(busy)}
 $("provider").addEventListener("change",providerChanged);
 $("clear").onclick=()=>{$("key").value="";status("Anahtar temizlendi.")};
@@ -78,4 +78,4 @@ function blobDownload(name,data,type){const u=URL.createObjectURL(new Blob([data
 $("sheet").onclick=()=>{if(clip)download("sprite-sheet.png",clip.sheet)};
 $("dna").onclick=()=>blobDownload("character.json",JSON.stringify(concepts[selected].dna,null,2),"application/json");
 $("zip").onclick=()=>task(async()=>{if(!clip)return;const b=await call("export",{clip,dna:clipDNA,fps:fps()});blobDownload("sprite-pack.zip",Uint8Array.from(atob(b),c=>c.charCodeAt(0)),"application/zip")});
-(async()=>{try{engine=await call("init");for(const p of engine.presets){const opt=document.createElement("option");opt.value=p;opt.textContent=p;$("preset").append(opt)}$("preset").value="Relaxed walk";showConcepts(await call("concepts"));$("runtime").textContent="● Motor hazır";status("Ücretsiz örneklerden başlayabilir veya LLM sağlayıcısı seçebilirsiniz.");lock(false)}catch(e){$("runtime").textContent="Motor yüklenemedi";status(e.message);lock(false)}})();
+(async()=>{try{engine=await call("init");for(const p of engine.presets){const opt=document.createElement("option");opt.value=p;opt.textContent=p;$("preset").append(opt)}$("preset").value="Relaxed walk";$("runtime").textContent="Örnek karakterler çiziliyor…";showConcepts(await call("concepts"));$("runtime").textContent="● Motor hazır";status("Ücretsiz örneklerden başlayabilir veya LLM sağlayıcısı seçebilirsiniz.");lock(false)}catch(e){$("runtime").textContent=engine?"Örnek karakterler yüklenemedi":"Motor yüklenemedi";$("boot-error").hidden=false;$("boot-detail").textContent=e.message;status(e.message);lock(false)}})();

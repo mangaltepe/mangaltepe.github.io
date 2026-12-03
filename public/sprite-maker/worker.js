@@ -1,27 +1,43 @@
+"use strict";
 const CDN="https://cdn.jsdelivr.net/pyodide/v0.27.7/full/";
-const SOURCE="https://raw.githubusercontent.com/mangaltepe/2DSpriteMaker/d44870809cfd5cce76dc57cc1d9a8702a6b51776/";
-const FILES=["studio/__init__.py","studio/pixels.py","studio/volume/__init__.py","studio/volume/art/__init__.py","studio/volume/art/effects.py","studio/volume/art/plan.py","studio/volume/art/pose.py","studio/volume/art/quality.py","studio/volume/art/refinement.py","studio/volume/art/render.py","studio/volume/design/__init__.py","studio/volume/design/geometry.py","studio/volume/design/spec.py","studio/volume/model.py","studio/volume/motion/__init__.py","studio/volume/motion/analysis.py","studio/volume/motion/constraints.py","studio/volume/motion/curves.py","studio/volume/motion/dynamics.py","studio/volume/motion/mechanics.py","studio/volume/motion/plan.py","studio/volume/motion/presets.py","studio/volume/motion/skin.py","studio/volume/motion/solver.py","studio/volume/render.py","studio/volume/rig.py","studio/volume/spec.py"];
-let py,dispatch;
+let py,dispatch,stage="Başlatma";
+function progress(s){stage=s;self.postMessage({progress:s})}
 async function boot(){
-  self.postMessage({progress:"Python motoru yükleniyor"});
+  progress("Python çalışma ortamı");
   importScripts(CDN+"pyodide.js");
   py=await loadPyodide({indexURL:CDN});
+  progress("NumPy, Pillow ve Pydantic paketleri");
   await py.loadPackage(["numpy","pillow","pydantic"]);
-  self.postMessage({progress:"Rig ve render modülleri yükleniyor"});
-  await Promise.all(FILES.map(async path=>{
-    const r=await fetch(SOURCE+path);
-    if(!r.ok)throw Error("Engine source unavailable: "+path);
-    const dir=path.slice(0,path.lastIndexOf("/"));
-    py.FS.mkdirTree(dir);
-    py.FS.writeFile(path,await r.text());
+  progress("Motor kaynak paketi");
+  const bundles=await Promise.all(["a","b","c"].map(async name=>{
+    const r=await fetch("./engine-"+name+".json?v=2");
+    if(!r.ok)throw Error("Kaynak paketi HTTP "+r.status);
+    return r.json();
   }));
-  const r=await fetch("./browser.py");
-  if(!r.ok)throw Error("Browser engine unavailable");
+  const files=Object.assign({},...bundles.map(b=>b.files));
+  if(Object.keys(files).length!==27)throw Error("Eksik motor kaynak paketi");
+  const root="/home/pyodide/sprite-engine";
+  py.FS.mkdirTree(root);
+  for(const [path,content] of Object.entries(files)){
+    if(!/^studio\/(?:[a-zA-Z0-9_]+\/)*[a-zA-Z0-9_]+\.py$/.test(path)||typeof content!=="string")throw Error("Geçersiz kaynak yolu");
+    const dest=root+"/"+path;
+    py.FS.mkdirTree(dest.slice(0,dest.lastIndexOf("/")));
+    py.FS.writeFile(dest,content,{encoding:"utf8"});
+  }
+  py.runPython("import sys\nsys.path.insert(0, '/home/pyodide/sprite-engine')\nimport numpy, PIL, pydantic");
+  progress("Rig ve render modülleri");
+  const r=await fetch("./browser.py?v=2");
+  if(!r.ok)throw Error("Motor giriş dosyası HTTP "+r.status);
   py.runPython(await r.text());
   dispatch=py.globals.get("dispatch");
+  progress("Motor hazır");
 }
-const ready=boot();
+const ready=boot().then(()=>({ok:true}),error=>({ok:false,error:stage+": "+String(error?.message||error)}));
 self.onmessage=async ({data})=>{
-  try{await ready; const result=JSON.parse(dispatch(JSON.stringify(data.payload)));self.postMessage({id:data.id,result});}
-  catch(e){self.postMessage({id:data.id,error:String(e.message||e).slice(-1200)});}
+  try{
+    const state=await ready;
+    if(!state.ok)throw Error(state.error);
+    const result=JSON.parse(dispatch(JSON.stringify(data.payload)));
+    self.postMessage({id:data.id,result});
+  }catch(e){self.postMessage({id:data.id,error:String(e.message||e).slice(-2400)});}
 };
