@@ -1,40 +1,50 @@
+import {discover,errorText} from "./provider.js?v=4";
 const $=id=>document.getElementById(id);
 const worker=new Worker("./worker.js?v=2");
+let apiState="idle",discovery=null,discoveryTimer=null,apiEpoch=0,availableModels=[],testEpoch=0;
 let seq=0, pending=new Map(), engine, concepts=[], selected=0, clip=null, frame=0, timer=null, busy=true, clipDNA=null;
 const models={Mock:"",OpenAI:"gpt-4.1",Anthropic:"claude-sonnet-4-6",Gemini:"gemini-2.5-flash",Groq:"llama-3.3-70b-versatile",Ollama:"qwen2.5:7b"};
 const info={Mock:"Ücretsiz: sabit karakter DNA'ları ve hareket presetleri.",OpenAI:"OpenAI Chat Completions. Model erişiminize göre değiştirin.",Anthropic:"Claude Messages API. Tarayıcı erişimine izin verilmelidir.",Gemini:"Google Gemini generateContent. Model kimliğini düzenleyebilirsiniz.",Groq:"Groq OpenAI-compatible API. JSON destekleyen model seçin.",Ollama:"127.0.0.1:11434 · Kendi bilgisayarınızda çalışan model; API anahtarı gerekmez."};
 worker.onmessage=({data})=>{if(data.progress){$("runtime").textContent=data.progress;return}const p=pending.get(data.id);if(!p)return;pending.delete(data.id);data.error?p.reject(Error(data.error)):p.resolve(data.result)};
 worker.onerror=e=>{for(const p of pending.values())p.reject(Error("Web Worker: "+(e.message||"başlatılamadı")));pending.clear();$("runtime").textContent="Motor hatası"};
 function call(op,args={}){return new Promise((resolve,reject)=>{const id=++seq;const timeout=setTimeout(()=>{pending.delete(id);reject(Error(op==="init"?"Motor başlatma zaman aşımı. Ağ veya cihaz belleğini kontrol edin.":"Motor yanıt vermedi."))},op==="init"?180000:300000);pending.set(id,{resolve:v=>{clearTimeout(timeout);resolve(v)},reject:e=>{clearTimeout(timeout);reject(e)}});worker.postMessage({id,payload:{op,...args}})})}
-function status(text){$("status").textContent=text}
-function lock(value){busy=value;$("design").disabled=value||!engine;$("animate").disabled=value||!concepts.length;$("import").disabled=value||!engine;$("provider").disabled=value;$("model").disabled=value||$("provider").value==="Mock";$("key").disabled=value||["Mock","Ollama"].includes($("provider").value);$("clear").disabled=value}
-function providerChanged(){const p=$("provider").value;$("model").value=models[p];$("key").value="";$("provider-note").textContent=info[p];lock(busy)}
+function status(text){$("status").textContent=text;$("job-text").textContent=text}
+function apiStatus(state,text){apiState=state;$("provider-result").dataset.state=state;$("provider-result").textContent=text;lock(busy)}
+function lock(value){busy=value;const mock=$("provider").value==="Mock",ready=mock||apiState==="verified";$("design").disabled=value||!engine||!ready;$("animate").disabled=value||!engine||!concepts.length||!ready;$("import").disabled=value||!engine;$("provider").disabled=value;$("model").disabled=value||mock||!availableModels.length;$("key").disabled=value||mock||$("provider").value==="Ollama";$("clear").disabled=value||mock;$("refresh-models").disabled=value||mock;$("test-provider").disabled=value||mock||!$("model").value||apiState==="loading";$("job-progress").hidden=!value;$("design").textContent=value?"İşleniyor…":"5 konsept üret";$("animate").textContent=value?"İşleniyor…":"Animasyon üret"}
+function invalidate(){apiEpoch++;testEpoch++;clearTimeout(discoveryTimer);discovery?.abort();availableModels=[];$("model").replaceChildren(new Option("Önce anahtarı girin",""));apiStatus("idle","Anahtar doğrulaması bekleniyor.")}
+async function loadModels(){const provider=$("provider").value,key=$("key").value.trim();if(provider==="Mock")return;invalidate();const id=apiEpoch;if(!key&&provider!=="Ollama")return;discovery=new AbortController();const controller=discovery;const timeout=setTimeout(()=>controller.abort(),30000);apiStatus("loading","API anahtarı doğrulanıyor ve modeller yükleniyor…");try{const rows=await discover(provider,key,controller.signal);if(id!==apiEpoch)return;if(!rows.length)throw Error("Kullanılabilir model bulunamadı.");availableModels=rows;const select=$("model");select.replaceChildren(...rows.map(m=>new Option(m,m)));const preferred=rows.find(m=>m===models[provider])||rows.find(m=>/flash/i.test(m)&&!/preview|experimental|lite/i.test(m))||rows[0];select.value=preferred;apiStatus("listed","✓ Anahtar kabul edildi · "+rows.length+" model bulundu. Modeli seçip test edin.");await verifyModel()}catch(e){if(id!==apiEpoch)return;apiStatus("error",e.name==="AbortError"?"Bağlantı zaman aşımı. Tekrar deneyin.":e.message==="Failed to fetch"?"Ağ/CORS hatası; sağlayıcıya ulaşılamadı.":e.message)}finally{clearTimeout(timeout)}}
+async function verifyModel(){const id=++testEpoch,epoch=apiEpoch;if(!$("model").value)return;apiStatus("testing","Seçilen modelle küçük JSON testi yapılıyor…");try{const r=await requestJSON('Return exactly {"ok":true}.',2048);if(id!==testEpoch||epoch!==apiEpoch)return;if(r?.ok!==true)throw Error("Model geçerli test çıktısı döndürmedi.");apiStatus("verified","✓ Bağlı · "+$("model").value+" · üretime hazır")}catch(e){if(id!==testEpoch||epoch!==apiEpoch)return;apiStatus("error",e.message+" · Başka model seçebilir veya tekrar test edebilirsiniz.")}}
+function providerChanged(){invalidate();const p=$("provider").value;$("key").value="";$("provider-note").textContent=info[p];if(p==="Mock")apiStatus("verified","✓ Ücretsiz yerel mod");else if(p==="Ollama")loadModels();else apiStatus("idle","API anahtarını girin; modeller otomatik listelenir.")}
 $("provider").addEventListener("change",providerChanged);
-$("clear").onclick=()=>{$("key").value="";status("Anahtar temizlendi.")};
+$("key").addEventListener("input",()=>{invalidate();if($("key").value.trim())discoveryTimer=setTimeout(loadModels,800)});
+$("model").addEventListener("change",()=>{apiStatus("listed","Yeni model doğrulanıyor…");verifyModel()});
+$("refresh-models").onclick=loadModels;$("test-provider").onclick=verifyModel;
+$("clear").onclick=()=>{$("key").value="";invalidate();status("Anahtar temizlendi.")};
 $("yaw").oninput=()=>$("angle").textContent=$("yaw").value+"°";
 function parseJSON(text){const s=String(text).trim().replace(/^```(?:json)?\s*/i,"").replace(/\s*```$/,"");return JSON.parse(s)}
-async function requestJSON(prompt){
+async function requestJSON(prompt,maxTokens=12000){
   const provider=$("provider").value,model=$("model").value.trim(),key=$("key").value.trim();
   if(!model||(!key&&provider!=="Ollama"))throw Error("Model ve API anahtarı girin.");
   let url,body,headers={"Content-Type":"application/json"},extract;
   const instruction=prompt+"\nReturn only a valid JSON object. Do not wrap in Markdown.";
   if(provider==="Anthropic"){
     url="https://api.anthropic.com/v1/messages";headers={...headers,"x-api-key":key,"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"};
-    body={model,max_tokens:12000,messages:[{role:"user",content:instruction}]};extract=d=>d.content.filter(c=>c.type==="text").map(c=>c.text).join("");
+    body={model,max_tokens:maxTokens,messages:[{role:"user",content:instruction}]};extract=d=>d.content.filter(c=>c.type==="text").map(c=>c.text).join("");
   }else if(provider==="Gemini"){
     url="https://generativelanguage.googleapis.com/v1beta/models/"+encodeURIComponent(model.replace(/^models\//,""))+":generateContent";headers["x-goog-api-key"]=key;
-    body={contents:[{parts:[{text:instruction}]}],generationConfig:{responseMimeType:"application/json",maxOutputTokens:12000}};extract=d=>d.candidates[0].content.parts.map(p=>p.text||"").join("");
+    body={contents:[{parts:[{text:instruction}]}],generationConfig:{responseMimeType:"application/json",maxOutputTokens:maxTokens}};extract=d=>{const c=d.candidates?.[0];if(d.promptFeedback?.blockReason)throw Error("Gemini: "+d.promptFeedback.blockReason);if(c?.finishReason&&c.finishReason!=="STOP")throw Error("Gemini çıktı durumu: "+c.finishReason);return c?.content?.parts?.filter(p=>!p.thought).map(p=>p.text||"").join("")};
   }else if(provider==="Ollama"){
     url="http://127.0.0.1:11434/api/chat";body={model,stream:false,format:"json",messages:[{role:"user",content:instruction}]};extract=d=>d.message.content;
   }else{
     url=provider==="Groq"?"https://api.groq.com/openai/v1/chat/completions":"https://api.openai.com/v1/chat/completions";headers.Authorization="Bearer "+key;
-    body={model,messages:[{role:"user",content:instruction}],response_format:{type:"json_object"},...(provider==="OpenAI"?{max_completion_tokens:12000}:{max_tokens:12000})};extract=d=>d.choices[0].message.content;
+    body={model,messages:[{role:"user",content:instruction}],response_format:{type:"json_object"},...(provider==="OpenAI"?{max_completion_tokens:maxTokens}:{max_tokens:maxTokens})};extract=d=>d.choices[0].message.content;
   }
   let r;
   try{r=await fetch(url,{method:"POST",headers,body:JSON.stringify(body),credentials:"omit",referrerPolicy:"no-referrer",signal:AbortSignal.timeout(180000)})}
   catch{throw Error(provider+" bağlantısı başarısız: internet, CORS, yerel ağ izni veya sunucu durumunu kontrol edin.")}
-  if(!r.ok)throw Error(provider+" HTTP "+r.status+" · model, anahtar, kota ve erişimi kontrol edin.");
-  try{return parseJSON(extract(await r.json()))}catch{throw Error("Model geçerli JSON döndürmedi. Farklı bir model deneyin.")}
+  let data;try{data=await r.json()}catch{throw Error(provider+" HTTP "+r.status+" · JSON olmayan yanıt")}
+  if(!r.ok)throw Error(errorText(provider,r.status,data,key));
+  const output=extract(data);try{return parseJSON(output)}catch{throw Error("Model geçerli JSON döndürmedi. Farklı bir model deneyin.")}
 }
 function showConcepts(rows){
   concepts=rows;selected=0;const grid=$("concepts");grid.replaceChildren();
@@ -44,29 +54,29 @@ function showConcepts(rows){
 function stop(){if(timer!==null){clearInterval(timer);timer=null}$("play").textContent="▶ Oynat"}
 function resetClip(){stop();clip=null;clipDNA=null;$("timeline").replaceChildren();$("clip-label").textContent="Henüz klip yok";$("frame-info").textContent="—";for(const id of ["play","scrub","sheet","zip"])$(id).disabled=true}
 function selectConcept(){resetClip();[...$("concepts").children].forEach((n,i)=>n.classList.toggle("active",i===selected));const c=concepts[selected];$("selection").textContent=c.name;$("preview").src=c.image;$("dna").disabled=false}
-async function task(fn){if(busy)return;lock(true);try{await fn()}catch(e){status(e.message)}finally{lock(false)}}
+async function task(fn){if(busy)return;$("job-error").hidden=true;lock(true);try{await fn()}catch(e){status("Hata: "+e.message);$("job-error").textContent=e.message;$("job-error").hidden=false}finally{lock(false)}}
 $("design").onclick=()=>task(async()=>{
-  status("Konseptler hazırlanıyor…");let dna;
+  status("1/3 · Konseptler hazırlanıyor…");let dna;
   if($("provider").value!=="Mock"){
     const res=await requestJSON("Design exactly five distinct adult game character concepts for: "+$("brief").value+". Vary build, costume, silhouette and palettes. Return { concepts: [five DNA objects] }. Each DNA must conform to "+JSON.stringify(engine.dna_schema));
     if(!Array.isArray(res.concepts)||res.concepts.length!==5)throw Error("Model tam 5 DNA nesnesi döndürmelidir.");
     dna=res.concepts;
   }
-  showConcepts(await call("concepts",{dna}));status("Konseptler hazır; birini seçin.");
+  status("2/3 · DNA doğrulanıyor ve karakterler çiziliyor…");showConcepts(await call("concepts",{dna}));status("3/3 · Konseptler hazır; birini seçin.");
 });
 $("import").onchange=()=>task(async()=>{const f=$("import").files[0];if(!f)return;if(f.size>2000000)throw Error("DNA en fazla 2 MB olabilir.");showConcepts(await call("concepts",{dna:[JSON.parse(await f.text())]}));status("DNA yüklendi.");$("import").value=""});
 $("animate").onclick=()=>task(async()=>{
   const c=concepts[selected];const preset=$("preset").value;const size=Number($("size").value),count=Number($("count").value),yaw=Number($("yaw").value),style=$("style").value,loop=$("loop").checked;
-  status("Hareket planlanıyor…");let score;
+  status("1/3 · LLM hareket planını hazırlıyor…");let score;
   if($("provider").value!=="Mock"){
     score=await requestJSON("Author a complete normalized full-body choreography for "+($("motion").value||preset)+". Character DNA: "+JSON.stringify(c.dna)+". Respect bone lengths, reachable targets, grounded feet. Hands are offsets from shoulders in chest space, x anatomical right, y up, z forward, cm. Root is pelvis rest offset. Periodic endpoints must match. Return a single choreography object conforming to "+JSON.stringify(engine.motion_schema));
   }
-  status("Python motoru kareleri çiziyor…");
+  status("2/3 · Python motoru planı doğruluyor ve "+count+" kare çiziyor…");
   const next=await call("render",{dna:c.dna,preset,score,size,count,yaw,style,loop});
   clip=next;clipDNA=c.dna;frame=0;stop();
   const row=$("timeline");row.replaceChildren();clip.frames.forEach((src,i)=>{const b=document.createElement("button");const im=document.createElement("img");im.src=src;im.alt="Kare "+(i+1);b.append(im,String(i+1));b.onclick=()=>{stop();showFrame(i)};row.append(b)});
   $("clip-label").textContent=count+" kare · "+size+" px · "+(clip.loop?"Loop":"Tek atım");
-  $("scrub").max=count-1;for(const id of ["play","scrub","sheet","zip"])$(id).disabled=false;showFrame(0);status("Klip hazır.");
+  $("scrub").max=count-1;for(const id of ["play","scrub","sheet","zip"])$(id).disabled=false;showFrame(0);status("3/3 · Klip hazır.");
 });
 function showFrame(i){if(!clip)return;frame=i;$("preview").src=clip.frames[i];$("scrub").value=i;$("frame-info").textContent=(i+1)+" / "+clip.frames.length;[...$("timeline").children].forEach((n,j)=>n.classList.toggle("active",i===j))}
 function fps(){return Math.max(1,Math.min(60,Number($("fps").value)||12))}
@@ -78,4 +88,4 @@ function blobDownload(name,data,type){const u=URL.createObjectURL(new Blob([data
 $("sheet").onclick=()=>{if(clip)download("sprite-sheet.png",clip.sheet)};
 $("dna").onclick=()=>blobDownload("character.json",JSON.stringify(concepts[selected].dna,null,2),"application/json");
 $("zip").onclick=()=>task(async()=>{if(!clip)return;const b=await call("export",{clip,dna:clipDNA,fps:fps()});blobDownload("sprite-pack.zip",Uint8Array.from(atob(b),c=>c.charCodeAt(0)),"application/zip")});
-(async()=>{try{engine=await call("init");for(const p of engine.presets){const opt=document.createElement("option");opt.value=p;opt.textContent=p;$("preset").append(opt)}$("preset").value="Relaxed walk";$("runtime").textContent="Örnek karakterler çiziliyor…";showConcepts(await call("concepts"));$("runtime").textContent="● Motor hazır";status("Ücretsiz örneklerden başlayabilir veya LLM sağlayıcısı seçebilirsiniz.");lock(false)}catch(e){$("runtime").textContent=engine?"Örnek karakterler yüklenemedi":"Motor yüklenemedi";$("boot-error").hidden=false;$("boot-detail").textContent=e.message;status(e.message);lock(false)}})();
+(async()=>{providerChanged();try{engine=await call("init");for(const p of engine.presets){const opt=document.createElement("option");opt.value=p;opt.textContent=p;$("preset").append(opt)}$("preset").value="Relaxed walk";$("runtime").textContent="Örnek karakterler çiziliyor…";showConcepts(await call("concepts"));$("runtime").textContent="● Motor hazır";status("Ücretsiz örneklerden başlayabilir veya LLM sağlayıcısı seçebilirsiniz.");lock(false)}catch(e){$("runtime").textContent=engine?"Örnek karakterler yüklenemedi":"Motor yüklenemedi";$("boot-error").hidden=false;$("boot-detail").textContent=e.message;status(e.message);lock(false)}})();
