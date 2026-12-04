@@ -26,7 +26,7 @@ async function boot(){
   }
   py.runPython("import sys\nsys.path.insert(0, '/home/pyodide/sprite-engine')\nimport numpy, PIL, pydantic");
   progress("Rig ve render modülleri");
-  const r=await fetch("./browser.py?v=2");
+  const r=await fetch("./browser.py?v=7");
   if(!r.ok)throw Error("Motor giriş dosyası HTTP "+r.status);
   py.runPython(await r.text());
   dispatch=py.globals.get("dispatch");
